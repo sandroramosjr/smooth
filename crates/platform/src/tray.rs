@@ -253,6 +253,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 PostQuitMessage(0);
                 LRESULT(0)
             }
+            WM_COMMAND => {
+                if let Some(e) = explorer() {
+                    let _ = PostMessageW(Some(e), m, w, l);
+                }
+                LRESULT(0)
+            }
             // Everything else that programs ask of the taskbar goes to the real one.
             _ if m >= WM_USER => forward(m, w, l),
             _ => DefWindowProcW(h, m, w, l),

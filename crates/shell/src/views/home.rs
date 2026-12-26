@@ -133,6 +133,8 @@ fn media(ui: &mut Ui, r: Rect) {
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
     ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
+    let label = if t.artist.is_empty() { t.title.clone() } else { format!("{} – {}", t.title, t.artist) };
+    ui.spot(r, &label, 18.0, Act::MediaOpen);
     let mut a = r.inset(12.0, 12.0);
     let cover = a.cut_left(92.0);
     match &st.cover {

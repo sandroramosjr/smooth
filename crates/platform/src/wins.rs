@@ -173,6 +173,9 @@ pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
 pub fn activate(h: isize) {
+    if !exists(h) {
+        return;
+    }
     unsafe {
         let w = hwnd(h);
         // Windows refuses this for programs that run as administrator, but lets us switch to them,
@@ -186,10 +189,15 @@ pub fn activate(h: isize) {
 }
 /// Give it the keyboard, whatever state it is in.
 pub fn front(h: isize) {
+    if !exists(h) {
+        return;
+    }
     crate::util::earn_foreground();
     unsafe {
+        let w = hwnd(h);
         // Bring its open dialog, if there is one.
-        let _ = SetForegroundWindow(GetLastActivePopup(hwnd(h)));
+        let popup = GetLastActivePopup(w);
+        let _ = SetForegroundWindow(if popup.is_invalid() { w } else { popup });
     }
 }
 
@@ -302,6 +310,13 @@ pub fn minimize(h: isize) {
 pub fn close(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+    }
+}
+pub fn close_window(h: isize) {
+    if exists(h) {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(h)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
     }
 }
 pub fn hung(h: isize) -> bool {

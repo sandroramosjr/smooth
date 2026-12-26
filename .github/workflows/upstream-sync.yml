@@ -1,0 +1,140 @@
+name: upstream-sync
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM_REPO: fursonek/smooth
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for new upstream release
+        id: check
+        run: |
+          TAG="$(gh api "repos/$UPSTREAM_REPO/releases/latest" --jq '.tag_name')"
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "No upstream release found."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists in ${{ github.repository }}."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New upstream release detected: $TAG"
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge upstream tag, test and build
+        id: build
+        if: steps.check.outputs.needed == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.check.outputs.tag }}"
+          VER="${TAG#v}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git" || true
+          git fetch upstream "refs/tags/$TAG"
+
+          if ! git merge --no-edit FETCH_HEAD > merge.log 2>&1; then
+            cat merge.log
+            git status --short >> merge.log || true
+            git merge --abort || true
+            exit 1
+          fi
+
+          # Ensure REPO always stays pointed at this fork even if upstream touched release.rs
+          sed -i "s|pub const REPO: &str = \".*\";|pub const REPO: \&str = \"${{ github.repository }}\";|" crates/core/src/release.rs
+          if ! git diff --quiet crates/core/src/release.rs; then
+            git add crates/core/src/release.rs
+            git commit --amend --no-edit
+          fi
+
+          rustup update stable --no-self-update && rustup default stable
+          if ! cargo test --workspace --locked > build.log 2>&1; then
+            cat build.log
+            exit 1
+          fi
+          if ! cargo build --release --locked -p smooth-shell >> build.log 2>&1; then
+            cat build.log
+            exit 1
+          fi
+
+          ACTUAL="$(target/release/smooth.exe --version | tr -d '\r')"
+          if [ "$ACTUAL" != "Smooth $VER" ]; then
+            echo "Unexpected --version output: $ACTUAL (expected Smooth $VER)" | tee -a build.log
+            echo "reason=version" > fail_reason.txt
+            exit 1
+          fi
+
+          awk -v v="$VER" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            gh api "repos/$UPSTREAM_REPO/releases/tags/$TAG" --jq '.body' > notes.md
+          fi
+
+      - name: Publish merged branch, tag and release
+        if: steps.check.outputs.needed == 'true' && steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.check.outputs.tag }}"
+          VER="${TAG#v}"
+          git tag -f "$TAG" HEAD
+          git push origin HEAD:main
+          git push origin "refs/tags/$TAG" --force
+          gh release create "$TAG" target/release/smooth.exe --verify-tag --title "Smooth $VER" --notes-file notes.md
+
+      - name: Open issue on merge or build break
+        if: steps.check.outputs.needed == 'true' && steps.build.outcome == 'failure'
+        run: |
+          TAG="${{ steps.check.outputs.tag }}"
+          TITLE="Ajuste necessário para sincronizar release oficial $TAG"
+          EXISTING="$(gh issue list --repo "${{ github.repository }}" --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            echo "Issue #$EXISTING already open for $TAG."
+            exit 1
+          fi
+          LOG_FILE="build.log"
+          [ -f merge.log ] && [ ! -f build.log ] && LOG_FILE="merge.log"
+          TAIL_LOG="$(tail -n 80 "$LOG_FILE" 2>/dev/null || echo 'See workflow run logs.')"
+          cat <<EOF > issue.md
+          A nova release oficial \`$TAG\` de \`$UPSTREAM_REPO\` precisou de um ajuste manual ao mesclar ou compilar com as funcionalidades customizadas deste fork.
+
+          ### Trecho do erro
+          \`\`\`text
+          $TAIL_LOG
+          \`\`\`
+
+          ### Como resolver localmente
+          \`\`\`powershell
+          git fetch upstream --tags
+          git checkout main
+          git pull origin main
+          git merge $TAG
+          # resolver conflito / erro de compilação
+          cargo test --workspace
+          git push origin main
+          git tag -f $TAG
+          git push origin refs/tags/$TAG --force
+          \`\`\`
+          *(O push manual da tag \`$TAG\` dispara automaticamente o workflow \`release.yml\` para publicar o \`smooth.exe\` atualizado.)*
+          EOF
+          gh issue create --repo "${{ github.repository }}" --title "$TITLE" --body-file issue.md
+          exit 1

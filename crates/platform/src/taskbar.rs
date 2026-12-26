@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{GetCurrentProcessId, CREATE_NO_WINDOW};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -179,6 +180,21 @@ pub fn settle() {
         set_state(ABS_ALWAYSONTOP);
         set_state(state);
     }
+}
+
+/// Show the desktop, or put the windows back where they were.
+pub fn toggle_desktop() {
+    let _ = std::thread::Builder::new().name("desktop".into()).stack_size(256 * 1024).spawn(|| unsafe {
+        const TOGGLE_DESKTOP: usize = 407;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let ok = CoCreateInstance::<_, IShellDispatch4>(&Shell, None, CLSCTX_INPROC_SERVER).and_then(|s| s.ToggleDesktop()).is_ok();
+        CoUninitialize();
+        if !ok {
+            if let Some(h) = explorer_bars().into_iter().next() {
+                let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(TOGGLE_DESKTOP), LPARAM(0));
+            }
+        }
+    });
 }
 
 /// Reserves a strip along the screen edge, so maximised windows do not go under the bar.

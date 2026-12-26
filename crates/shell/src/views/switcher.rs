@@ -59,10 +59,14 @@ pub fn draw(ui: &mut Ui) {
         s.role = Role::Radio(on);
         s.glow = None;
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
+        let close = rect(r.right() - 29.0, r.y + 4.0, 24.0, 24.0);
+        t.cut_right(26.0);
+        ui.p.icon(g::CLOSE, close, 11.5, if on { c.dim } else { c.faint });
+        ui.spot(close, &format!("{} {}", tr("Close"), win.title), 12.0, Act::SwitchClose(*hwnd));
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
-        if i < 9 {
-            ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
+        if i < 9 && t.w > 40.0 {
+            ui.center(&(i + 1).to_string(), t.cut_right(16.0), 11.0, 600, c.faint);
         }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
@@ -71,6 +75,20 @@ pub fn draw(ui: &mut Ui) {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
         } else {
             ui.out.thumbs.push((*hwnd, shot));
+        }
+    }
+}
+
+/// Remove a closed window from the switcher lists while keeping the selection on the same card.
+pub fn drop_window(switch: &mut Vec<isize>, all: &mut Vec<isize>, selected: &mut usize, hwnd: isize) {
+    let before = switch.iter().position(|&x| x == hwnd);
+    switch.retain(|&x| x != hwnd);
+    all.retain(|&x| x != hwnd);
+    if let Some(i) = before {
+        if i < *selected {
+            *selected -= 1;
+        } else if *selected >= switch.len() {
+            *selected = switch.len().saturating_sub(1);
         }
     }
 }
@@ -96,5 +114,25 @@ mod tests {
         let cols = |n| grid(n, ctx).0;
         assert_eq!((cols(1), cols(2), cols(3), cols(4)), (1, 2, 3, 2));
         assert_eq!((cols(5), cols(6), cols(7), cols(8), cols(9)), (3, 3, 4, 4, 3));
+    }
+
+    #[test]
+    fn closing_a_card_drops_it_at_once_and_preserves_selection() {
+        let mut switch = vec![10, 20, 30, 40];
+        let mut all = vec![10, 15, 20, 30, 40];
+        let mut selected = 2; // card 30
+        drop_window(&mut switch, &mut all, &mut selected, 10);
+        assert_eq!(switch, vec![20, 30, 40]);
+        assert_eq!(all, vec![15, 20, 30, 40]);
+        assert_eq!(selected, 1, "still points at card 30");
+
+        drop_window(&mut switch, &mut all, &mut selected, 40);
+        assert_eq!((switch.as_slice(), selected), (&[20, 30][..], 1));
+
+        drop_window(&mut switch, &mut all, &mut selected, 30);
+        assert_eq!((switch.as_slice(), selected), (&[20][..], 0));
+
+        drop_window(&mut switch, &mut all, &mut selected, 20);
+        assert!(switch.is_empty() && selected == 0);
     }
 }

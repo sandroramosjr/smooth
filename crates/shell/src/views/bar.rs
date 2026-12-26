@@ -134,7 +134,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
-        Island::Wallpaper => w("Wallpaper"),
+        Island::Wallpaper => Some((tr("Wallpaper").to_string(), Act::ToggleDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
 }
@@ -766,10 +766,19 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn wallpaper_island_toggles_desktop() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let st = State::new(Default::default(), look);
+        assert!(matches!(whole(&st, Island::Wallpaper), Some((_, Act::ToggleDesktop))));
     }
 }

@@ -335,8 +335,17 @@ impl App {
                 wallpaper::set(&p);
             }),
             Act::ToggleDesktop => {
-                self.close(false);
-                taskbar::toggle_desktop();
+                self.cancel(Tick::Peek);
+                let was_peeking = std::mem::take(&mut self.peeking);
+                if self.is_open(&What::Widget(smooth_core::config::Island::Wallpaper), at.monitor) && !self.soft {
+                    if was_peeking {
+                        taskbar::peek_desktop(false);
+                    }
+                    self.close(true);
+                } else {
+                    self.close(false);
+                    taskbar::toggle_desktop(was_peeking);
+                }
             }
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);

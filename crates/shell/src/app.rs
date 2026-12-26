@@ -46,6 +46,10 @@ pub enum Tick {
     Look,
     Cover,
     Tip,
+    /// The pointer rested on the wallpaper island: peek at the desktop.
+    Peek,
+    /// The left button was held on the wallpaper island: open the wallpaper gallery.
+    WallpaperHold,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -170,6 +174,8 @@ pub struct App {
     pub last: (i32, i32),
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
+    /// Desktop Aero Peek is currently shown from hovering the wallpaper island.
+    pub peeking: bool,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
     pub grab: crate::input::Grab,
@@ -277,6 +283,7 @@ impl App {
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
+            peeking: false,
             turned: 0,
             grab: crate::input::Grab::None,
             focus_tray: false,
@@ -568,6 +575,8 @@ impl App {
             }
             Tick::Cover => taskbar::cover(),
             Tick::Tip => self.show_tip(),
+            Tick::Peek => self.start_peek(),
+            Tick::WallpaperHold => self.hold_wallpaper(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -714,6 +723,9 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::Refresh);
             }
             Ev::Visible(on) => {
+                if !on {
+                    self.stop_peek();
+                }
                 self.screen_time();
                 self.visible = on;
                 self.dirty |= topic::CLOCK;
@@ -1161,6 +1173,7 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
+        self.stop_peek();
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
@@ -1464,6 +1477,7 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        self.stop_peek();
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
@@ -1616,6 +1630,7 @@ impl App {
         }
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+        self.stop_peek();
         self.clear_tray_menu();
         self.shown.tip = None;
         self.cancel(Tick::Tip);
@@ -2022,6 +2037,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.stop_peek();
         self.screen_time();
         self.save();
         audio::stop_listening();

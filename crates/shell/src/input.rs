@@ -13,7 +13,7 @@ use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
 use smooth_core::{rect, Rect};
-use smooth_platform::{audio, clipboard, keys, util, wins};
+use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -136,6 +136,8 @@ impl App {
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
+                        self.cancel(Tick::WallpaperHold);
+                        self.stop_peek();
                         self.hide_tip();
                         self.squeeze(n, Slot::Bar(i), false);
                         self.feel(n, Slot::Bar(i), place, None);
@@ -229,6 +231,13 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
+        let on_wall = |h: Option<(isize, Slot, Option<Place>)>| matches!(h, Some((_, Slot::Bar(Island::Wallpaper), Some(_))));
+        if !on_wall(hit) {
+            self.stop_peek();
+        } else if !on_wall(was) && matches!(self.grab, Grab::None) && self.shown.menu.is_none() && self.panel() != Some(&What::Widget(Island::Wallpaper)) {
+            let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
+            self.later(Tick::Peek, if calling { 650 } else { 350 });
+        }
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
@@ -301,6 +310,31 @@ impl App {
         if self.shown.tip.take().is_some() {
             self.dirty |= topic::VIEW;
         }
+    }
+    pub fn start_peek(&mut self) {
+        let on_wall = matches!(self.hover, Some((_, Slot::Bar(Island::Wallpaper), Some(_))));
+        if on_wall && matches!(self.grab, Grab::None) && self.shown.menu.is_none() && self.panel() != Some(&What::Widget(Island::Wallpaper)) && !self.peeking {
+            self.peeking = taskbar::peek_desktop(true);
+        }
+    }
+    pub fn stop_peek(&mut self) {
+        self.cancel(Tick::Peek);
+        if std::mem::take(&mut self.peeking) {
+            taskbar::peek_desktop(false);
+        }
+    }
+    /// Long-pressing the wallpaper island opens the wallpaper gallery instead of toggling the desktop.
+    pub fn hold_wallpaper(&mut self) {
+        let Grab::Press { win, slot: Slot::Bar(Island::Wallpaper), place, button: Button::Left, x, y, .. } = self.grab else { return };
+        let Some(n) = self.index(win) else { return };
+        let Some((_, from)) = self.screens[n].spot(Slot::Bar(Island::Wallpaper), place) else { return };
+        let monitor = self.screens[n].m.id;
+        self.stop_peek();
+        self.grab = Grab::None;
+        win::capture(None);
+        self.squeeze(n, Slot::Bar(Island::Wallpaper), false);
+        self.feel(n, Slot::Bar(Island::Wallpaper), place, None);
+        self.act(Act::Toggle(What::Widget(Island::Wallpaper)), At { monitor, slot: Slot::Bar(Island::Wallpaper), from, x, y });
     }
     /// The pointer has rested on something long enough.
     pub fn show_tip(&mut self) {
@@ -380,6 +414,14 @@ impl App {
                 Grab::Text(*f, slot)
             }
             _ => {
+                if slot == Slot::Bar(Island::Wallpaper) {
+                    self.cancel(Tick::Peek);
+                    if button == Button::Left {
+                        self.later(Tick::WallpaperHold, 400);
+                    } else {
+                        self.stop_peek();
+                    }
+                }
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     self.squeeze(n, slot, true);
                 }
@@ -420,6 +462,7 @@ impl App {
         let (x, y) = self.screens[n].point(x, y);
         let monitor = self.screens[n].m.id;
         let grab = std::mem::replace(&mut self.grab, Grab::None);
+        self.cancel(Tick::WallpaperHold);
         win::capture(None);
         match grab {
             Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
@@ -481,6 +524,7 @@ impl App {
     }
     /// The button was released where we could not see it.
     pub fn let_go(&mut self) {
+        self.cancel(Tick::WallpaperHold);
         match std::mem::replace(&mut self.grab, Grab::None) {
             Grab::None => {}
             Grab::Press { win, slot, place, .. } => {

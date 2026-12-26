@@ -13,8 +13,6 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{GetCurrentProcessId, CREATE_NO_WINDOW};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -181,46 +179,6 @@ pub fn settle() {
         set_state(ABS_ALWAYSONTOP);
         set_state(state);
     }
-}
-
-/// Peek at the desktop while hovering (`DwmpActivateLivePreview`, ordinal 113 in `dwmapi.dll`),
-/// leaving window states and keyboard focus untouched when turned off again.
-pub fn peek_desktop(on: bool) -> bool {
-    type ActivateLivePreview = unsafe extern "system" fn(i32, HWND, HWND, u32, usize) -> HRESULT;
-    static FN: OnceLock<Option<ActivateLivePreview>> = OnceLock::new();
-    let Some(f) = *FN.get_or_init(|| unsafe {
-        let dll = LoadLibraryW(w!("dwmapi.dll")).ok()?;
-        let proc = GetProcAddress(dll, PCSTR(std::ptr::without_provenance(113)));
-        // SAFETY: `FARPROC` and `ActivateLivePreview` are both non-null `extern "system"` fn pointers.
-        std::mem::transmute::<Option<unsafe extern "system" fn() -> isize>, Option<ActivateLivePreview>>(proc)
-    }) else {
-        return false;
-    };
-    unsafe {
-        const PEEK_DESKTOP: u32 = 1;
-        let shell = GetShellWindow();
-        let exclude = if shell.is_invalid() { GetDesktopWindow() } else { shell };
-        f(i32::from(on), exclude, HWND::default(), PEEK_DESKTOP, 0).is_ok()
-    }
-}
-
-/// Show the desktop, or put the windows back where they were.
-pub fn toggle_desktop(end_peek: bool) {
-    let _ = std::thread::Builder::new().name("desktop".into()).stack_size(256 * 1024).spawn(move || unsafe {
-        const TOGGLE_DESKTOP: usize = 407;
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let ok = CoCreateInstance::<_, IShellDispatch4>(&Shell, None, CLSCTX_INPROC_SERVER).and_then(|s| s.ToggleDesktop()).is_ok();
-        CoUninitialize();
-        if !ok {
-            if let Some(h) = explorer_bars().into_iter().next() {
-                let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(TOGGLE_DESKTOP), LPARAM(0));
-            }
-        }
-        if end_peek {
-            std::thread::sleep(Duration::from_millis(35));
-            peek_desktop(false);
-        }
-    });
 }
 
 /// Reserves a strip along the screen edge, so maximised windows do not go under the bar.

@@ -17,6 +17,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       UPSTREAM_REPO: fursonek/smooth
+      SMOOTH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,15 +62,23 @@ jobs:
             exit 1
           fi
 
-          # Ensure REPO always stays pointed at this fork even if upstream touched release.rs
-          sed -i "s|pub const REPO: &str = \".*\";|pub const REPO: \&str = \"${{ github.repository }}\";|" crates/core/src/release.rs
-          if ! git diff --quiet crates/core/src/release.rs; then
-            git add crates/core/src/release.rs
+          # Reset fork revision to 0 for the newly synced upstream release so --version matches $VER.
+          printf '0\n' > FORK_REV
+          if ! git diff --quiet FORK_REV; then
+            git add FORK_REV
             git commit --amend --no-edit
           fi
 
-          rustup update stable --no-self-update && rustup default stable
-          if ! cargo test --workspace --locked > build.log 2>&1; then
+          rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+          if ! cargo fmt --all --check > build.log 2>&1; then
+            cat build.log
+            exit 1
+          fi
+          if ! RUSTFLAGS="-Dwarnings" cargo clippy --workspace --all-targets --locked --keep-going >> build.log 2>&1; then
+            cat build.log
+            exit 1
+          fi
+          if ! cargo test --workspace --locked >> build.log 2>&1; then
             cat build.log
             exit 1
           fi
@@ -129,7 +138,10 @@ jobs:
           git pull origin main
           git merge $TAG
           # resolver conflito / erro de compilação
-          cargo test --workspace
+          "0" | Set-Content -NoNewline FORK_REV
+          cargo fmt --all --check
+          cargo test --workspace --locked
+          git add -A; git commit --amend --no-edit
           git push origin main
           git tag -f $TAG
           git push origin refs/tags/$TAG --force

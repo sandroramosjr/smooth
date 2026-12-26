@@ -15,13 +15,28 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
+      SMOOTH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - name: The tag, the program and the changelog agree
         run: |
           v="${TAG#v}"
-          grep -qx "version = \"$v\"" Cargo.toml
-          awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
+          base="${v%%-fork.*}"
+          if [ "$base" = "$v" ]; then
+            fork_rev="0"
+          else
+            fork_rev="${v#*-fork.}"
+          fi
+          grep -qx "version = \"$base\"" Cargo.toml
+          actual_fork="$(tr -d '[:space:]' < FORK_REV)"
+          test "$actual_fork" = "$fork_rev"
+          : > notes.md
+          if [ -f FORK_CHANGELOG.md ]; then
+            awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' FORK_CHANGELOG.md > notes.md
+          fi
+          if ! grep -q '[^[:space:]]' notes.md; then
+            awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
+          fi
           grep -q '[^[:space:]]' notes.md
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --workspace --locked

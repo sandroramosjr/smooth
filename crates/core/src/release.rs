@@ -3,30 +3,48 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
-/// Where releases come from.
-pub const REPO: &str = "sandroramosjr/smooth";
+/// Where releases come from. Can be overridden at build time via `SMOOTH_REPO=owner/repo`.
+pub const REPO: &str = match option_env!("SMOOTH_REPO") {
+    Some(r) => r,
+    None => "sandroramosjr/smooth",
+};
 /// The file of a release that is the program.
 const FILE: &str = "smooth.exe";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Version(pub u32, pub u32, pub u32);
+pub struct Version(pub u32, pub u32, pub u32, pub u32);
 impl Version {
-    /// `0.2.0`, also with a `v` in front. A beta has more after that and is not for everybody, so it is none.
+    /// `0.2.0` (with optional `v` prefix) and optional fork revision `0.2.0-fork.1` (`fork >= 1`).
+    /// Upstream betas/prereleases are rejected so they are not offered to everybody.
     pub fn parse(s: &str) -> Option<Version> {
-        let mut n = s.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok().filter(|_| p.bytes().all(|b| b.is_ascii_digit())));
-        let v = Version(n.next()??, n.next()??, n.next()??);
+        let trimmed = s.trim().trim_start_matches('v');
+        let (base, fork) = match trimmed.split_once("-fork.") {
+            Some((b, f)) => {
+                let r = f.parse::<u32>().ok().filter(|&n| n > 0 && f.bytes().all(|c| c.is_ascii_digit()))?;
+                (b, r)
+            }
+            None => (trimmed, 0),
+        };
+        let mut n = base.split('.').map(|p| p.parse::<u32>().ok().filter(|_| p.bytes().all(|b| b.is_ascii_digit())));
+        let v = Version(n.next()??, n.next()??, n.next()??, fork);
         n.next().is_none().then_some(v)
     }
-    /// The one that is running.
+    /// The one that is running (base `CARGO_PKG_VERSION` plus optional `FORK_REV` / `SMOOTH_FORK_REV`).
     pub fn own() -> Version {
-        Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+        let base = Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default();
+        let fork = option_env!("SMOOTH_FORK_REV").unwrap_or(include_str!("../../../FORK_REV")).trim().parse::<u32>().unwrap_or(0);
+        Version(base.0, base.1, base.2, fork)
     }
 }
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+        if self.3 == 0 {
+            write!(f, "{}.{}.{}", self.0, self.1, self.2)
+        } else {
+            write!(f, "{}.{}.{}-fork.{}", self.0, self.1, self.2, self.3)
+        }
     }
 }
 
@@ -170,19 +188,34 @@ mod tests {
     #[test]
     fn versions() {
         let v = |s| Version::parse(s);
-        assert_eq!(v("v0.2.10"), Some(Version(0, 2, 10)));
+        assert_eq!(v("v0.2.10"), Some(Version(0, 2, 10, 0)));
+        assert_eq!(v("v0.5.0-fork.1"), Some(Version(0, 5, 0, 1)));
+        assert_eq!(v("0.5.0-fork.2").unwrap().to_string(), "0.5.0-fork.2");
         assert!(v("0.2.10") > v("0.2.9") && v("1.0.0") > v("0.99.99"));
-        for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-beta", "1.+2.3", "1.2.99999999999"] {
+        assert!(v("0.5.0") < v("0.5.0-fork.1") && v("0.5.0-fork.1") < v("0.5.0-fork.2") && v("0.5.0-fork.2") < v("0.5.1"));
+        for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-beta", "0.5.0-fork", "0.5.0-fork.0", "0.5.0-fork.a", "1.+2.3", "1.2.99999999999"] {
             assert_eq!(v(bad), None, "{bad}");
         }
-        assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
+        let own = Version::own();
+        let expected = if own.3 == 0 { env!("CARGO_PKG_VERSION").to_string() } else { format!("{}-fork.{}", env!("CARGO_PKG_VERSION"), own.3) };
+        assert_eq!(own.to_string(), expected);
     }
     #[test]
     fn a_release() {
         let r = answer(|_| {}).unwrap();
-        assert_eq!((r.version, r.size), (Version(0, 3, 0), 3_000_000));
+        assert_eq!((r.version, r.size), (Version(0, 3, 0, 0), 3_000_000));
         assert!(r.sum.starts_with("ba7816bf"));
         assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
+    }
+    #[test]
+    fn a_fork_release() {
+        let r = answer(|v| {
+            v["tag_name"] = "v0.5.0-fork.1".into();
+            v["html_url"] = format!("https://github.com/{REPO}/releases/tag/v0.5.0-fork.1").into();
+            v["assets"][0]["browser_download_url"] = format!("https://github.com/{REPO}/releases/download/v0.5.0-fork.1/smooth.exe").into();
+        })
+        .unwrap();
+        assert_eq!(r.version, Version(0, 5, 0, 1));
     }
     /// Whatever cannot be checked, or comes from somewhere else, is not offered.
     #[test]
@@ -199,19 +232,21 @@ mod tests {
     #[test]
     fn told_once() {
         let mut m = Memory::default();
-        assert!(m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 2, 9)) && m.tell(Version(0, 3, 1)));
+        assert!(m.tell(Version(0, 3, 0, 0)) && !m.tell(Version(0, 3, 0, 0)) && !m.tell(Version(0, 2, 9, 0)) && m.tell(Version(0, 3, 0, 1)) && m.tell(Version(0, 3, 1, 0)));
     }
     #[test]
     fn after_an_update() {
         let mut m = Memory::default();
         // The very first start is no update.
-        assert_eq!(m.begin(Version(0, 2, 0)), None);
-        assert_eq!(m.begin(Version(0, 3, 0)), Some(News::Updated));
-        assert_eq!(m.begin(Version(0, 3, 0)), None);
+        assert_eq!(m.begin(Version(0, 2, 0, 0)), None);
+        assert_eq!(m.begin(Version(0, 3, 0, 0)), Some(News::Updated));
+        assert_eq!(m.begin(Version(0, 3, 0, 0)), None);
+        assert_eq!(m.begin(Version(0, 3, 0, 1)), Some(News::Updated));
+        assert_eq!(m.begin(Version(0, 3, 1, 0)), Some(News::Updated));
         // Back to an old one by hand.
-        assert_eq!(m.begin(Version(0, 2, 0)), None);
+        assert_eq!(m.begin(Version(0, 2, 0, 0)), None);
         m.failed = "0.3.1".into();
-        assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
-        assert_eq!(m.begin(Version(0, 2, 0)), None);
+        assert_eq!(m.begin(Version(0, 2, 0, 0)), Some(News::Failed("0.3.1".into())));
+        assert_eq!(m.begin(Version(0, 2, 0, 0)), None);
     }
 }

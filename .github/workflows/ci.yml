@@ -13,6 +13,7 @@ concurrency:
 
 env:
   RUSTFLAGS: -Dwarnings
+  SMOOTH_REPO: ${{ github.repository }}
 
 jobs:
   check:

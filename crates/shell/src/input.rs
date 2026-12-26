@@ -13,7 +13,7 @@ use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
 use smooth_core::{rect, Rect};
-use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
+use smooth_platform::{audio, clipboard, keys, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -53,7 +53,7 @@ const WINDOW_DRAG: f32 = 14.0;
 const NOTCH: f32 = 92.0;
 
 impl App {
-    fn index(&self, win: isize) -> Option<usize> {
+    pub(crate) fn index(&self, win: isize) -> Option<usize> {
         self.screens.iter().position(|s| s.input == win)
     }
 
@@ -231,13 +231,7 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
-        let on_wall = |h: Option<(isize, Slot, Option<Place>)>| matches!(h, Some((_, Slot::Bar(Island::Wallpaper), Some(_))));
-        if !on_wall(hit) {
-            self.stop_peek();
-        } else if !on_wall(was) && matches!(self.grab, Grab::None) && self.shown.menu.is_none() && self.panel() != Some(&What::Widget(Island::Wallpaper)) {
-            let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
-            self.later(Tick::Peek, if calling { 650 } else { 350 });
-        }
+        self.on_wallpaper_hover(was, hit);
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
@@ -310,31 +304,6 @@ impl App {
         if self.shown.tip.take().is_some() {
             self.dirty |= topic::VIEW;
         }
-    }
-    pub fn start_peek(&mut self) {
-        let on_wall = matches!(self.hover, Some((_, Slot::Bar(Island::Wallpaper), Some(_))));
-        if on_wall && matches!(self.grab, Grab::None) && self.shown.menu.is_none() && self.panel() != Some(&What::Widget(Island::Wallpaper)) && !self.peeking {
-            self.peeking = taskbar::peek_desktop(true);
-        }
-    }
-    pub fn stop_peek(&mut self) {
-        self.cancel(Tick::Peek);
-        if std::mem::take(&mut self.peeking) {
-            taskbar::peek_desktop(false);
-        }
-    }
-    /// Long-pressing the wallpaper island opens the wallpaper gallery instead of toggling the desktop.
-    pub fn hold_wallpaper(&mut self) {
-        let Grab::Press { win, slot: Slot::Bar(Island::Wallpaper), place, button: Button::Left, x, y, .. } = self.grab else { return };
-        let Some(n) = self.index(win) else { return };
-        let Some((_, from)) = self.screens[n].spot(Slot::Bar(Island::Wallpaper), place) else { return };
-        let monitor = self.screens[n].m.id;
-        self.stop_peek();
-        self.grab = Grab::None;
-        win::capture(None);
-        self.squeeze(n, Slot::Bar(Island::Wallpaper), false);
-        self.feel(n, Slot::Bar(Island::Wallpaper), place, None);
-        self.act(Act::Toggle(What::Widget(Island::Wallpaper)), At { monitor, slot: Slot::Bar(Island::Wallpaper), from, x, y });
     }
     /// The pointer has rested on something long enough.
     pub fn show_tip(&mut self) {
@@ -414,14 +383,7 @@ impl App {
                 Grab::Text(*f, slot)
             }
             _ => {
-                if slot == Slot::Bar(Island::Wallpaper) {
-                    self.cancel(Tick::Peek);
-                    if button == Button::Left {
-                        self.later(Tick::WallpaperHold, 400);
-                    } else {
-                        self.stop_peek();
-                    }
-                }
+                self.on_wallpaper_press(slot, button);
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     self.squeeze(n, slot, true);
                 }
@@ -431,7 +393,7 @@ impl App {
         };
     }
     /// What was pressed gives way and lights up at that point; `None` when it is let go.
-    fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
+    pub(crate) fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             s.page.press(cx, place, at.map(|(x, y)| (x - s.rect.x, y - s.rect.y)))?;
             match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
@@ -445,7 +407,7 @@ impl App {
         matches!(slot, Slot::Bar(_)) && matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(_)))
     }
     /// The glass gives way a little under the finger.
-    fn squeeze(&mut self, n: usize, slot: Slot, down: bool) {
+    pub(crate) fn squeeze(&mut self, n: usize, slot: Slot, down: bool) {
         let on = if down { self.motion.feedback() } else { self.motion.bounce() };
         let island = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(i)) if *i != Island::Apps);
         // Letting go always counts, whatever the island has become since.

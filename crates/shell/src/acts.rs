@@ -334,19 +334,7 @@ impl App {
             Act::Wallpaper(p) => util::thread("set wallpaper", move || {
                 wallpaper::set(&p);
             }),
-            Act::ToggleDesktop => {
-                self.cancel(Tick::Peek);
-                let was_peeking = std::mem::take(&mut self.peeking);
-                if self.is_open(&What::Widget(smooth_core::config::Island::Wallpaper), at.monitor) && !self.soft {
-                    if was_peeking {
-                        taskbar::peek_desktop(false);
-                    }
-                    self.close(true);
-                } else {
-                    self.close(false);
-                    taskbar::toggle_desktop(was_peeking);
-                }
-            }
+            Act::ToggleDesktop => self.toggle_desktop(at.monitor),
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
@@ -463,41 +451,6 @@ impl App {
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
-    }
-    /// Close a window straight from the Alt+Tab switcher and drop its tile at once.
-    pub fn close_in_switcher(&mut self, h: isize) {
-        wins::close_window(h);
-        crate::views::switcher::drop_window(&mut self.st.switch, &mut self.switch_all, &mut self.st.selected, h);
-        self.dirty |= topic::VIEW;
-        self.after(Tick::Windows, 150);
-    }
-    /// Bring the window playing the current media session forward, if it still exists.
-    fn focus_media(&mut self) {
-        let Some(t) = self.st.track.clone() else { return };
-        if t.app.is_empty() {
-            return;
-        }
-        let pick = |st: &State| {
-            let target_exe = st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&t.app)).map_or("", |a| a.target.as_str());
-            let candidates: Vec<smooth_core::tasks::MediaWin> = st
-                .wins
-                .iter()
-                .filter(|w| wins::exists(w.hwnd))
-                .map(|w| smooth_core::tasks::MediaWin { hwnd: w.hwnd, task: st.owner.get(&w.hwnd).map_or("", String::as_str), aumid: &w.aumid, exe: &w.exe, title: &w.title })
-                .collect();
-            smooth_core::tasks::media_window(&t.app, &t.title, &t.artist, target_exe, &candidates, st.active)
-        };
-        let hwnd = pick(&self.st).or_else(|| {
-            self.windows();
-            pick(&self.st)
-        });
-        let Some(h) = hwnd else { return };
-        let owner = self.st.owner.get(&h).cloned();
-        self.close(false);
-        if let Some(id) = owner {
-            self.poke(&id, Poke::Hop(STEP));
-        }
-        wins::activate(h);
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();

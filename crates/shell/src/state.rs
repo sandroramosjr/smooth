@@ -69,6 +69,8 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// Language picker dropdown in Settings.
+    Language,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

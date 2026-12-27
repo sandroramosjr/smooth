@@ -165,6 +165,14 @@ pub fn system_look() -> SystemLook {
         }
     }
 }
+/// Whether Windows is set to Portuguese (`LANG_PORTUGUESE` or `pt*` locale).
+pub fn system_portuguese() -> bool {
+    unsafe {
+        let mut lang = [0u16; 85];
+        windows::Win32::Globalization::GetUserDefaultLocaleName(&mut lang);
+        windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x16 || text(&lang).starts_with("pt")
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {

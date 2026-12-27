@@ -1,5 +1,10 @@
 # Fork Changelog
 
+## 0.5.0-fork.2
+
+- Adiciona tradução completa em Português para toda a interface, datas, plurais, separador decimal e busca de cidades do clima, com detecção automática do idioma do Windows e fallback seguro para inglês em novas strings do upstream.
+- Substitui o seletor segmentado de idioma nas Configurações por um menu dropdown em vidro seguindo o design do Smooth, com indicador visual do idioma ativo.
+
 ## 0.5.0-fork.1
 
 - Mantém a barra do Smooth sempre visível durante o Desktop Peek (hover) e ao clicar na bubble de Wallpaper para mostrar/restaurar a área de trabalho, substituindo `IShellDispatch4::ToggleDesktop()` por minimização/restauração controlada via `EnumWindows` que exclui explicitamente o processo do Smooth e janelas do sistema.

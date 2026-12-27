@@ -142,6 +142,19 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
+    fn dropdown(&mut self, title: &str, sub: &str, current: &str, menu: Menu) {
+        const W: f32 = 188.0;
+        let Some(q) = self.row(title, sub, W) else { return };
+        let r = rect(q.right() - W, q.cy() - 17.0, W, 34.0);
+        let c = self.ui.c;
+        self.ui.p.fill(r, 12.0, c.well);
+        self.ui.p.stroke(r, 12.0, 1.0, c.line);
+        let mut inner = r.inset(14.0, 0.0);
+        self.ui.p.icon(g::DOWN, inner.cut_right(14.0), 11.0, c.dim);
+        inner.cut_right(6.0);
+        self.ui.text(current, inner, 13.0, 600, c.text);
+        self.ui.spot(r, current, 12.0, Act::Open(What::Menu(menu))).detail = title.into();
+    }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
@@ -190,7 +203,13 @@ fn rows(l: &mut List, p: Page) {
     match p {
         Page::General => {
             l.section(tr("Basics"));
-            l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl));
+            let lang_label = match cfg.general.language {
+                Lang::Auto => tr("Automatic"),
+                Lang::En => "English",
+                Lang::Pl => "Polski",
+                Lang::Pt => "Português",
+            };
+            l.dropdown(tr("Language"), "", lang_label, Menu::Language);
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));

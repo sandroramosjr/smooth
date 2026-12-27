@@ -197,6 +197,8 @@ pub struct App {
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
+    pub vanished: bool,
+    pub shell_ui: bool,
     visible: bool,
     listening: bool,
     used: (String, i64),
@@ -298,6 +300,8 @@ impl App {
             reached: vec![],
             revealed: None,
             game: false,
+            vanished: false,
+            shell_ui: false,
             visible: true,
             listening: false,
             used: (String::new(), util::now()),
@@ -573,7 +577,7 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
-            Tick::Cover => taskbar::cover(),
+            Tick::Cover => self.cover_taskbar_if_safe(),
             Tick::Tip => self.show_tip(),
             Tick::Peek => self.start_peek(),
             Tick::WallpaperHold => self.hold_wallpaper(),
@@ -905,11 +909,14 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
-            Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
+            Msg::Windows(wins::Change::Foreground) => {
+                self.tray_foreground(false);
+                self.after(Tick::Look, 40);
+            }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Taskbar) => {
                 if !self.run.trial {
-                    taskbar::cover();
+                    self.cover_taskbar_if_safe();
                     self.after(Tick::Cover, 300);
                 }
             }
@@ -1143,6 +1150,7 @@ impl App {
     }
     fn build(&mut self) -> Result<()> {
         self.screens.clear();
+        self.vanished = false;
         for m in self.monitors() {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
         }
@@ -1202,17 +1210,7 @@ impl App {
     pub fn take_over(&mut self) {
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
-        keys::WIN.store(on && g.win_key, Relaxed);
-        keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
-        keys::VOLUME.store(on && g.media_keys, Relaxed);
-        // The list of Windows does the job when ours has nothing to show.
-        let clips = g.clips_key && self.st.cfg.feeds.clipboard;
-        keys::CLIPS.store(on && clips, Relaxed);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips) {
-            keys::start(self.link.post(Msg::Key));
-        } else {
-            keys::stop();
-        }
+        self.sync_keys();
         if on && g.replace_taskbar {
             taskbar::hide();
             self.after(Tick::Cover, 500);
@@ -1343,15 +1341,14 @@ impl App {
             self.game = game;
             if game {
                 self.close(false);
-                keys::stop();
+                self.sync_keys();
             } else {
                 self.take_over();
             }
-            for s in &self.screens {
-                s.vanish(game);
-            }
             self.dirty |= topic::CLOCK;
         }
+        self.sync_vanish();
+        self.sync_windows_shell_ui(front, &mut covered);
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
             let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
@@ -1521,6 +1518,7 @@ impl App {
             self.prepare(&what);
         }
         self.dirty |= topic::VIEW;
+        self.sync_vanish();
         if what != What::Switcher && !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
@@ -1620,6 +1618,7 @@ impl App {
             wins::activate(self.before);
         }
         self.before = 0;
+        self.sync_vanish();
     }
     pub fn forget_password(&mut self) {
         self.st.wifi_ask = None;

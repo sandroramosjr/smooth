@@ -1,5 +1,10 @@
 # Fork Changelog
 
+## 0.5.0-fork.3
+
+- Mantém o hook da tecla Windows ativo durante "Sair da frente em jogos" para que apertar `Win` em jogos borderless/tela cheia abra o Smooth (e não a barra de tarefas comum do Windows), mantendo a barra, notificações e animações ocultas enquanto o jogo está em foco.
+- Evita que a barra do Smooth apareça sobreposta à barra de tarefas comum caso o Menu Iniciar/Pesquisa do Windows seja aberto por fora (por exemplo, a partir de um jogo rodando como Administrador), ocultando a barra do Windows novamente assim que o Iniciar fechar.
+
 ## 0.5.0-fork.2
 
 - Adiciona tradução completa em Português para toda a interface, datas, plurais, separador decimal e busca de cidades do clima, com detecção automática do idioma do Windows e fallback seguro para inglês em novas strings do upstream.

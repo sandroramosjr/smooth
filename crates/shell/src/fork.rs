@@ -2,6 +2,7 @@
 use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::input::Grab;
+use crate::jobs::Msg;
 use crate::overlay::Slot;
 use crate::state::{Act, State, What};
 use crate::surface::{Place, Poke, STEP};
@@ -9,7 +10,8 @@ use crate::views::topic;
 use crate::win::{self, Button};
 use smooth_core::config::Island;
 use smooth_core::media_match::{media_window, MediaWin};
-use smooth_platform::{desktop_peek, wins};
+use smooth_platform::{desktop_peek, keys, taskbar, wins};
+use std::sync::atomic::Ordering::Relaxed;
 
 impl App {
     /// Toggle desktop via `EnumWindows` (keeping Smooth's bar visible) or close an open wallpaper panel.
@@ -117,5 +119,73 @@ impl App {
             self.poke(&id, Poke::Hop(STEP));
         }
         wins::activate(h);
+    }
+
+    /// Configure keyboard hooks: during `self.game` ("Step aside for games"), release Alt+Tab,
+    /// volume and clipboard hooks while keeping the Windows key hook active so pressing Win opens
+    /// Smooth instead of popping up the hidden Windows taskbar.
+    pub fn sync_keys(&self) {
+        let g = &self.st.cfg.general;
+        let on = !self.run.trial;
+        let win = on && g.win_key;
+        let alt_tab = on && !self.game && g.alt_tab;
+        let volume = on && !self.game && g.media_keys;
+        let clips = on && !self.game && g.clips_key && self.st.cfg.feeds.clipboard;
+        keys::WIN.store(win, Relaxed);
+        keys::ALT_TAB.store(alt_tab, Relaxed);
+        keys::VOLUME.store(volume, Relaxed);
+        keys::CLIPS.store(clips, Relaxed);
+        if win || alt_tab || volume || clips {
+            keys::start(self.link.post(Msg::Key));
+        } else {
+            keys::stop();
+        }
+    }
+
+    /// Hide input windows during games unless a Smooth panel or menu is currently open.
+    pub fn sync_vanish(&mut self) {
+        let want = self.game && self.shown.panel.is_none() && self.shown.menu.is_none();
+        if want != self.vanished {
+            self.vanished = want;
+            for s in &self.screens {
+                s.vanish(want);
+            }
+        }
+    }
+
+    /// If the native Windows Start Menu / Search / Taskbar UI is in the foreground (e.g. triggered
+    /// from an elevated fullscreen game where UIPI blocks keyboard hooks), step Smooth aside so the
+    /// two bars never overlap. As soon as it closes, hide the Windows taskbar again.
+    pub fn sync_windows_shell_ui(&mut self, front: isize, covered: &mut Vec<isize>) {
+        let active = !self.run.trial && self.st.cfg.general.replace_taskbar && desktop_peek::is_windows_shell_ui(front);
+        let was = std::mem::replace(&mut self.shell_ui, active);
+        if active {
+            if self.shown.panel.is_none() && self.shown.menu.is_none() {
+                for s in &self.screens {
+                    if !covered.contains(&s.m.id) {
+                        covered.push(s.m.id);
+                    }
+                }
+            }
+            self.after(Tick::Look, 250);
+        } else if was && !self.run.trial && self.st.cfg.general.replace_taskbar {
+            taskbar::cover();
+            self.after(Tick::Cover, 250);
+        }
+    }
+
+    /// Re-hide Explorer's taskbar unless Windows' own Start Menu / Search UI currently owns focus.
+    pub fn cover_taskbar_if_safe(&mut self) {
+        if self.run.trial || !self.st.cfg.general.replace_taskbar {
+            return;
+        }
+        if desktop_peek::is_windows_shell_ui(wins::foreground()) {
+            if !self.shell_ui {
+                self.shell_ui = true;
+                self.after(Tick::Look, 40);
+            }
+            return;
+        }
+        taskbar::cover();
     }
 }

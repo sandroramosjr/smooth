@@ -185,7 +185,7 @@ unsafe fn restore_user_window(h: isize) {
         return;
     }
     if !ShowWindowAsync(w, SW_RESTORE).as_bool() {
-        crate::util::earn_foreground();
+        crate::util::foreground(w);
         SwitchToThisWindow(w, true);
     }
 }
@@ -254,37 +254,6 @@ pub fn toggle_desktop(end_peek: bool) {
     let _ = tx.send(end_peek);
 }
 
-fn is_windows_shell_ui_target(class: &str, exe: &str) -> bool {
-    if matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
-        return true;
-    }
-    let lower = exe.to_ascii_lowercase();
-    lower.ends_with("\\startmenuexperiencehost.exe") || lower.ends_with("\\searchhost.exe") || lower.ends_with("\\searchapp.exe") || lower.ends_with("\\shellexperiencehost.exe")
-}
-
-/// Whether `h` belongs to Windows' native Start Menu, Search, or Taskbar UI (excluding Smooth).
-pub fn is_windows_shell_ui(h: isize) -> bool {
-    if h == 0 {
-        return false;
-    }
-    unsafe {
-        let w = crate::util::hwnd(h);
-        if !IsWindow(Some(w)).as_bool() {
-            return false;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(w, Some(&mut pid));
-        if pid == 0 || pid == GetCurrentProcessId() {
-            return false;
-        }
-        let mut buf = [0u16; 128];
-        let n = GetClassNameW(w, &mut buf);
-        let cls = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-        let exe = crate::util::process_path(pid).unwrap_or_default();
-        is_windows_shell_ui_target(&cls, &exe)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,17 +310,5 @@ mod tests {
         for cls in ["CabinetWClass", "Chrome_WidgetWin_1", "ApplicationFrameWindow", "Notepad"] {
             assert!(!is_system_desktop_class(cls), "{cls}");
         }
-    }
-
-    #[test]
-    fn detects_native_windows_shell_ui_only() {
-        assert!(is_windows_shell_ui_target("Shell_TrayWnd", r"C:\Windows\explorer.exe"));
-        assert!(is_windows_shell_ui_target("Shell_SecondaryTrayWnd", r"C:\Windows\explorer.exe"));
-        assert!(is_windows_shell_ui_target("Windows.UI.Core.CoreWindow", r"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe"));
-        assert!(is_windows_shell_ui_target("Windows.UI.Core.CoreWindow", r"C:\WindowsApps\MicrosoftWindows.Client.CBS\SearchHost.exe"));
-        assert!(is_windows_shell_ui_target("Windows.UI.Core.CoreWindow", r"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe"));
-        // File Explorer windows and regular user apps must never be treated as Start/Taskbar UI.
-        assert!(!is_windows_shell_ui_target("CabinetWClass", r"C:\Windows\explorer.exe"));
-        assert!(!is_windows_shell_ui_target("Chrome_WidgetWin_1", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
     }
 }

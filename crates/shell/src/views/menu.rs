@@ -3,12 +3,10 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::Lang;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
 use smooth_core::stash::StashKind;
-use std::rc::Rc;
 
 struct Item {
     glyph: char,
@@ -20,7 +18,7 @@ const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
-/// Leaves the icon column blank without treating the row as a header.
+/// Leaves the place of the icon empty.
 const NONE: char = '\0';
 
 /// Names what the uninstaller belongs to, which may be more than the app that was clicked.
@@ -104,6 +102,17 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Language => {
+            let now = st.cfg.general.language.as_str();
+            let line = |code: &str, label: &str| {
+                let chosen = code.to_string();
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.general.language = chosen.clone()));
+                i(if now == code { g::CHECK } else { NONE }, label, act)
+            };
+            let mut v = vec![line(smooth_core::i18n::AUTO, tr("Auto"))];
+            v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
+            v
+        }
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
             i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
@@ -147,13 +156,6 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.push(bad(g::DELETE, tr("Delete"), Act::StashDelete(*id)));
             v
         }
-        Menu::Language => {
-            let cur = st.cfg.general.language;
-            [(Lang::Auto, tr("Automatic")), (Lang::En, "English"), (Lang::Pl, "Polski"), (Lang::Pt, "Português")]
-                .into_iter()
-                .map(|(lang, label)| i(if cur == lang { g::CHECK } else { NONE }, label, Act::Set(Rc::new(move |c| c.general.language = lang))))
-                .collect()
-        }
     }
 }
 
@@ -181,18 +183,11 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         ui.spot(r, &i.label, 11.0, i.act);
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
-        let icon_box = q.cut_left(16.0);
+        let place = q.cut_left(16.0);
         if i.glyph != NONE {
-            let icon_col = if i.bad {
-                c.bad
-            } else if i.glyph == g::CHECK {
-                c.accent
-            } else {
-                c.dim
-            };
-            ui.p.icon(i.glyph, icon_box, 14.0, icon_col);
+            ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);
-        ui.text(&i.label, q, 13.0, if i.glyph == g::CHECK { 600 } else { 400 }, col);
+        ui.text(&i.label, q, 13.0, 400, col);
     }
 }

@@ -8,8 +8,8 @@ use crate::surface::{Place, Poke, STEP};
 use crate::views::topic;
 use crate::win::{self, Button};
 use smooth_core::config::Island;
-use smooth_core::media_match::{media_window, MediaWin};
-use smooth_platform::{desktop_peek, wins};
+use smooth_core::media_match::{media_app, media_tray, media_window, MediaApp, MediaTray, MediaWin};
+use smooth_platform::{desktop_peek, tray, util, wins};
 
 impl App {
     /// Toggle desktop via `EnumWindows` (keeping Smooth's bar visible) or close an open wallpaper panel.
@@ -91,21 +91,25 @@ impl App {
         self.after(Tick::Windows, 150);
     }
 
-    /// Bring the window playing the current media session forward, or launch its app if closed.
+    /// Bring the window playing the current media session forward, including players minimized to the
+    /// system tray (restored via their installed app shortcut or tray icon).
     pub fn focus_media(&mut self) {
         let Some(t) = self.st.track.clone() else { return };
         if t.app.is_empty() {
             return;
         }
+        let app_candidates: Vec<MediaApp> = self.st.apps.iter().map(|a| MediaApp { id: &a.id, name: &a.name, target: &a.target }).collect();
+        let matched_app_idx = media_app(&t.app, &app_candidates);
+        let target_exe = matched_app_idx.map_or("", |i| self.st.apps[i].target.as_str()).to_string();
+
         let pick = |st: &State| {
-            let target_exe = st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&t.app)).map_or("", |a| a.target.as_str());
             let candidates: Vec<MediaWin> = st
                 .wins
                 .iter()
                 .filter(|w| wins::exists(w.hwnd))
                 .map(|w| MediaWin { hwnd: w.hwnd, task: st.owner.get(&w.hwnd).map_or("", String::as_str), aumid: &w.aumid, exe: &w.exe, title: &w.title })
                 .collect();
-            media_window(&t.app, &t.title, &t.artist, target_exe, &candidates, st.active)
+            media_window(&t.app, &t.title, &t.artist, &target_exe, &candidates, st.active)
         };
         let hwnd = pick(&self.st).or_else(|| {
             self.windows();
@@ -118,12 +122,34 @@ impl App {
                 self.poke(&id, Poke::Hop(STEP));
             }
             wins::activate(h);
-        } else {
-            let apps: Vec<(&str, &str)> = self.st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
-            if let Some(idx) = smooth_core::tasks::match_app(&t.app, &t.app, &apps) {
-                let id = self.st.apps[idx].id.clone();
-                let at = At { monitor: self.st.main, slot: Slot::Pop, from: smooth_core::Rect::default(), x: 0.0, y: 0.0 };
-                self.act(Act::Launch(id), at);
+            return;
+        }
+
+        // Player has no visible window (commonly minimized to the system tray, e.g. Spotify).
+        // First inspect running tray icons to discover its exact executable path if available.
+        let tray_exes: Vec<String> = self.st.tray.iter().map(|i| util::process_path(tray::owner_pid(i)).unwrap_or_default()).collect();
+        let tray_candidates: Vec<MediaTray> = self.st.tray.iter().zip(&tray_exes).map(|(i, exe)| MediaTray { exe, tip: &i.tip }).collect();
+        let matched_tray = media_tray(&t.app, &tray_candidates);
+
+        let app_idx = matched_app_idx.or_else(|| {
+            let exe = matched_tray.map(|i| tray_exes[i].as_str()).filter(|e| !e.is_empty())?;
+            let apps: Vec<MediaApp> = self.st.apps.iter().map(|a| MediaApp { id: &a.id, name: &a.name, target: &a.target }).collect();
+            media_app(exe, &apps)
+        });
+
+        let at = At { monitor: self.st.main, slot: Slot::Pop, from: smooth_core::Rect::default(), x: 0.0, y: 0.0 };
+        if let Some(idx) = app_idx {
+            let id = self.st.apps[idx].id.clone();
+            self.act(Act::Launch(id), at);
+        } else if let Some(idx) = matched_tray {
+            let exe = tray_exes[idx].clone();
+            if !exe.is_empty() {
+                self.act(Act::Launch(exe), at);
+            } else if let Some(icon) = self.st.tray.get(idx).cloned() {
+                self.close(false);
+                let (x, y) = self.pointer();
+                let place = windows::Win32::Foundation::RECT { left: x, top: y, right: x + 1, bottom: y + 1 };
+                tray::click(&icon, tray::Click::Double, x, y, place);
             }
         }
     }

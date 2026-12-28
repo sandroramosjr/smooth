@@ -1,5 +1,9 @@
 # Fork Changelog
 
+## 0.6.0-fork.1
+
+- Corrige o clique no card de mídia para restaurar e abrir players minimizados na bandeja do sistema (tray), como Spotify (Desktop ou Microsoft Store), Tidal, Deezer e players portáteis, identificando o app instalado pelo nome do executável/AUMID ou pelo ícone ativo na bandeja.
+
 ## 0.5.0-fork.3
 
 - Mantém o hook da tecla Windows ativo durante "Sair da frente em jogos" para que apertar `Win` em jogos borderless/tela cheia abra o Smooth (e não a barra de tarefas comum do Windows), mantendo a barra, notificações e animações ocultas enquanto o jogo está em foco.

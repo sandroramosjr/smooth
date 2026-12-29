@@ -1,5 +1,10 @@
 # Fork Changelog
 
+## 0.6.0-fork.3
+
+- Faz o ícone de rede na barra e nas Configurações Rápidas trocar para o glifo nativo de offline (`Segoe Fluent Icons` globo cortado) sempre que não houver acesso à internet — inclusive com cabo Ethernet plugado ao roteador quando a internet do provedor cai.
+- Adiciona uma sonda TCP leve em segundo plano (`net_probe.rs`, com fallback em múltiplos endpoints e respeito automático a proxies corporativos/portais cativos) para detectar queda e retorno da internet em poucos segundos mesmo quando o NCSI do Windows demora a atualizar.
+
 ## 0.6.0-fork.2
 
 - Adiciona Aero Peek (live preview em tela cheia) ao passar o mouse sobre os cards de pré-visualização de janelas abertos a partir dos ícones da barra de tarefas, mantendo a barra do Smooth e o popup de previews visíveis por cima e trocando instantaneamente entre janelas irmãs sem piscar.

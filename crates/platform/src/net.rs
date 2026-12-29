@@ -61,6 +61,8 @@ pub enum Cmd {
     /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
     Check(String, u8, bool),
     Disconnect,
+    /// Result from the background internet reachability probe (`None` when only re-syncing NCSI).
+    Probed(Option<bool>),
 }
 
 fn radio(kind: RadioKind) -> Option<Radio> {
@@ -73,13 +75,21 @@ fn power(kind: RadioKind, on: bool) {
     }
 }
 
-fn status(n: &mut Net) {
+fn status(n: &mut Net) -> crate::net_probe::NcsiState {
+    use crate::net_probe::NcsiState;
     (n.online, n.name, n.wireless, n.bars) = (false, String::new(), false, 0);
-    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return };
-    n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
+    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return NcsiState::None };
+    let ncsi = match p.GetNetworkConnectivityLevel() {
+        Ok(NetworkConnectivityLevel::InternetAccess) => NcsiState::Internet,
+        Ok(NetworkConnectivityLevel::ConstrainedInternetAccess) => NcsiState::Constrained,
+        Ok(NetworkConnectivityLevel::LocalAccess) => NcsiState::Local,
+        _ => NcsiState::None,
+    };
+    n.online = ncsi == NcsiState::Internet;
     n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
     n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+    ncsi
 }
 
 struct Entry {
@@ -352,11 +362,18 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut net = Net::default();
         let mut pending: Option<Scan> = None;
         let mut last = None;
+        let mut probe: Option<bool> = None;
+        let mut last_profile = String::new();
+        let probe_tx = own.clone();
+        let prober = crate::net_probe::Prober::start(move |res| probe_tx.send(Cmd::Probed(res)).is_ok());
         let mut cmd = Cmd::Refresh;
         loop {
             let scan = matches!(cmd, Cmd::Scan);
             let devices = matches!(cmd, Cmd::Devices);
+            let from_probe = matches!(cmd, Cmd::Probed(_));
+            let refresh = matches!(cmd, Cmd::Refresh);
             match cmd {
+                Cmd::Probed(res) => probe = res,
                 Cmd::Scanned(until) => {
                     // An answer can arrive just after its timeout, even during another scan.
                     if let Some(done) = pending.take_if(|s| s.notice.until == until) {
@@ -397,9 +414,20 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 },
                 _ => {}
             }
-            status(&mut net);
-            let on = |k| radio(k).map(|r| r.State().is_ok_and(|s| s == RadioState::On));
-            (net.wifi, net.bluetooth) = (on(RadioKind::WiFi), on(RadioKind::Bluetooth));
+            let ncsi = status(&mut net);
+            let has_profile = !net.name.is_empty();
+            let profile_changed = net.name != last_profile;
+            if !has_profile || profile_changed {
+                probe = None;
+                last_profile.clone_from(&net.name);
+            }
+            let proxy = has_profile && crate::net_probe::system_proxy_enabled();
+            net.online = crate::net_probe::resolve_online(has_profile, ncsi, proxy, probe);
+            prober.update(has_profile, net.online, !from_probe && has_profile && (profile_changed || refresh));
+            if !from_probe {
+                let on = |k| radio(k).map(|r| r.State().is_ok_and(|s| s == RadioState::On));
+                (net.wifi, net.bluetooth) = (on(RadioKind::WiFi), on(RadioKind::Bluetooth));
+            }
             if net.wifi != Some(true) {
                 pending = None;
             } else if scan && pending.is_none() {

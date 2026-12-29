@@ -208,7 +208,7 @@ pub fn degrees(st: &State, t: f32) -> String {
 }
 pub fn net_glyph(st: &State) -> char {
     let n = &st.net;
-    if n.name.is_empty() {
+    if !n.online || n.name.is_empty() {
         g::OFFLINE
     } else if n.wireless {
         g::WIFI[n.bars.min(4) as usize]
@@ -793,5 +793,22 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let st = State::new(Default::default(), look);
         assert!(matches!(whole(&st, Island::Wallpaper), Some((_, Act::ToggleDesktop))));
+    }
+
+    #[test]
+    fn net_glyph_shows_offline_when_connected_without_internet() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        assert_eq!(net_glyph(&st), g::OFFLINE);
+        st.net.name = "Ethernet".into();
+        st.net.online = false;
+        assert_eq!(net_glyph(&st), g::OFFLINE);
+        st.net.online = true;
+        assert_eq!(net_glyph(&st), g::ETHERNET);
+        st.net.wireless = true;
+        st.net.bars = 3;
+        assert_eq!(net_glyph(&st), g::WIFI[3]);
+        st.net.online = false;
+        assert_eq!(net_glyph(&st), g::OFFLINE);
     }
 }

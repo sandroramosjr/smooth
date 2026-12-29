@@ -13,7 +13,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 type ActivateLivePreview = unsafe extern "system" fn(i32, HWND, HWND, u32, usize) -> HRESULT;
 
 const PEEK_DESKTOP: u32 = 1;
-const PEEK_WINDOW: u32 = 3;
 
 fn live_preview_fn() -> Option<ActivateLivePreview> {
     static FN: OnceLock<Option<ActivateLivePreview>> = OnceLock::new();
@@ -41,52 +40,6 @@ pub fn peek_desktop(on: bool, keep_topmost: Option<isize>) -> bool {
             return f(i32::from(on), exclude, HWND::default(), PEEK_DESKTOP, 0).is_ok();
         }
         ok
-    }
-}
-
-/// Peek at a specific window while hovering its taskbar preview card (`DwmpActivateLivePreview`
-/// with `PEEK_WINDOW = 3`), fading other windows out while keeping `keep_topmost` (Smooth's bar
-/// and preview popup) visible above the live preview layer.
-pub fn peek_window(hwnd: isize, keep_topmost: Option<isize>) -> bool {
-    if hwnd == 0 {
-        return false;
-    }
-    let Some(f) = live_preview_fn() else {
-        return false;
-    };
-    unsafe {
-        let target = crate::util::hwnd(hwnd);
-        if !IsWindow(Some(target)).as_bool() {
-            return false;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(target, Some(&mut pid));
-        if pid == 0 || pid == GetCurrentProcessId() {
-            return false;
-        }
-        let top = keep_topmost.map(crate::util::hwnd).unwrap_or_default();
-        for kind in [PEEK_WINDOW, PEEK_DESKTOP] {
-            if f(1, target, top, kind, 0).is_ok() {
-                return true;
-            }
-            if !top.is_invalid() && f(1, target, HWND::default(), kind, 0).is_ok() {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-/// End an active single-window live preview without changing window Z-order or focus.
-pub fn stop_window_peek() -> bool {
-    let Some(f) = live_preview_fn() else {
-        return false;
-    };
-    unsafe {
-        if f(0, HWND::default(), HWND::default(), PEEK_WINDOW, 0).is_ok() {
-            return true;
-        }
-        f(0, HWND::default(), HWND::default(), PEEK_DESKTOP, 0).is_ok()
     }
 }
 

@@ -1,5 +1,12 @@
 # Fork Changelog
 
+## 0.7.1-fork.1
+
+- Ativa o Aero Peek nas previews de janelas e na área de trabalho por padrão (`bar.peek = true`).
+- Corrige o Aero Peek (`DwmpActivateLivePreview`) para usar `GetShellWindow()` no Desktop Peek, rastrear o modo ativo ao encerrar o preview e fazer fallback automático caso o DWM recuse `keep_topmost`.
+- Elimina o piscar das janelas ao clicar em um card de preview ou na bubble de Wallpaper enquanto o Aero Peek está ativo.
+- Corrige a verificação de desktop virtual para que apps da Microsoft Store / UWP minimizados no desktop atual também funcionem no Aero Peek.
+
 ## 0.6.0-fork.3
 
 - Faz o ícone de rede na barra e nas Configurações Rápidas trocar para o glifo nativo de offline (`Segoe Fluent Icons` globo cortado) sempre que não houver acesso à internet — inclusive com cabo Ethernet plugado ao roteador quando a internet do provedor cai.

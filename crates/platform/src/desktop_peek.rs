@@ -1,18 +1,24 @@
 //! Fork-specific desktop peek (DWM live preview on hover) and desktop toggle
 //! (process-safe `EnumWindows` minimize/restore that keeps Smooth's bar visible).
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type ActivateLivePreview = unsafe extern "system" fn(i32, HWND, HWND, u32, usize) -> HRESULT;
 
 const PEEK_DESKTOP: u32 = 1;
+const PEEK_WINDOW: u32 = 3;
+
+static LAST_PEEK_KIND: AtomicU32 = AtomicU32::new(0);
 
 fn live_preview_fn() -> Option<ActivateLivePreview> {
     static FN: OnceLock<Option<ActivateLivePreview>> = OnceLock::new();
@@ -35,11 +41,75 @@ pub fn peek_desktop(on: bool, keep_topmost: Option<isize>) -> bool {
         let shell = GetShellWindow();
         let exclude = if shell.is_invalid() { GetDesktopWindow() } else { shell };
         let top = if on { keep_topmost.map(crate::util::hwnd).unwrap_or_default() } else { HWND::default() };
-        let ok = f(i32::from(on), exclude, top, PEEK_DESKTOP, 0).is_ok();
-        if !ok && !top.is_invalid() {
-            return f(i32::from(on), exclude, HWND::default(), PEEK_DESKTOP, 0).is_ok();
+        let ok = f(i32::from(on), exclude, top, PEEK_DESKTOP, 0).is_ok() || (!top.is_invalid() && f(i32::from(on), exclude, HWND::default(), PEEK_DESKTOP, 0).is_ok());
+        if ok {
+            LAST_PEEK_KIND.store(if on { PEEK_DESKTOP } else { 0 }, Ordering::Relaxed);
         }
         ok
+    }
+}
+
+/// Unified DWM Live Preview for both Desktop Peek (`Some((0, above))`), Window Peek
+/// (`Some((hwnd, above))`), and ending any active peek (`None`).
+pub fn peek(target: Option<(isize, isize)>) -> bool {
+    let Some((window, above)) = target else {
+        let Some(f) = live_preview_fn() else {
+            return false;
+        };
+        let last = LAST_PEEK_KIND.swap(0, Ordering::Relaxed);
+        let order = if last == PEEK_WINDOW { [PEEK_WINDOW, PEEK_DESKTOP] } else { [PEEK_DESKTOP, PEEK_WINDOW] };
+        unsafe {
+            let shell = GetShellWindow();
+            let desktop = if shell.is_invalid() { GetDesktopWindow() } else { shell };
+            for kind in order {
+                let target_hwnd = if kind == PEEK_DESKTOP { desktop } else { HWND::default() };
+                if f(0, target_hwnd, HWND::default(), kind, 0).is_ok() {
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+    if window == 0 {
+        return peek_desktop(true, (above != 0).then_some(above));
+    }
+    let Some(f) = live_preview_fn() else {
+        return false;
+    };
+    unsafe {
+        let w = crate::util::hwnd(window);
+        if !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+        let top = if above != 0 { crate::util::hwnd(above) } else { HWND::default() };
+        for kind in [PEEK_WINDOW, PEEK_DESKTOP] {
+            if f(1, w, top, kind, 0).is_ok() || (!top.is_invalid() && f(1, w, HWND::default(), kind, 0).is_ok()) {
+                LAST_PEEK_KIND.store(kind, Ordering::Relaxed);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Whether `h` lives on a different virtual desktop. Unlike raw `DWMWA_CLOAKED`, this does not
+/// falsely exclude minimized Store/UWP windows on the current desktop.
+pub fn on_other_desktop(h: isize) -> bool {
+    unsafe {
+        let w = crate::util::hwnd(h);
+        if !window_cloaked(w) {
+            return false;
+        }
+        let vdm: Result<IVirtualDesktopManager> = CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER);
+        match vdm.and_then(|m| m.IsWindowOnCurrentVirtualDesktop(w)) {
+            Ok(on_current) => !on_current.as_bool(),
+            Err(_) => !IsIconic(w).as_bool(),
+        }
     }
 }
 

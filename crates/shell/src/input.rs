@@ -466,7 +466,8 @@ impl App {
     }
 
     fn may_peek(&self) -> bool {
-        self.st.cfg.bar.peek && !self.run.hands_off && self.shown.menu.is_none() && matches!(self.grab, Grab::None)
+        let idle = matches!(self.grab, Grab::None) || self.peeked.is_some() && matches!(self.grab, Grab::Press { button: Button::Left, .. });
+        self.st.cfg.bar.peek && !self.run.hands_off && self.shown.menu.is_none() && idle
     }
     fn peek_panel_hovered(&self) -> bool {
         self.may_peek() && matches!(self.panel(), Some(What::Windows(_))) && matches!(self.hover, Some((_, Slot::Pop, _)))
@@ -486,7 +487,9 @@ impl App {
         match (slot, &screen.spot(slot, place)?.0.act) {
             (Slot::Bar(_), Act::ShowDesktop) => Some((0, screen.show)),
             (Slot::Bar(Island::Wallpaper), Act::ToggleDesktop) if self.panel() != Some(&What::Widget(Island::Wallpaper)) => Some((0, screen.show)),
-            (Slot::Pop, Act::Window(h) | Act::CloseWindow(h)) if self.peek_panel_hovered() => self.st.wins.iter().any(|w| w.hwnd == *h && !wins::elsewhere(*h)).then_some((*h, screen.show)),
+            (Slot::Pop, Act::Window(h) | Act::CloseWindow(h)) if self.peek_panel_hovered() => {
+                self.st.wins.iter().any(|w| w.hwnd == *h && !smooth_platform::desktop_peek::on_other_desktop(*h)).then_some((*h, screen.show))
+            }
             _ => None,
         }
     }
@@ -646,9 +649,12 @@ impl App {
         self.point(n, Some((x, y)));
         self.hide_tip();
         self.tray_hover.end();
-        self.end_peek();
-        self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
+        let keep_peek = button == Button::Left && self.peeked.is_some() && matches!(hit, Some((Slot::Pop | Slot::Bar(Island::Wallpaper | Island::ShowDesktop), _)));
+        if !keep_peek {
+            self.end_peek();
+        }
+        self.show_focus(None);
         if let Some(menu) = self.shown.menu.as_ref().filter(|_| !matches!(hit, Some((Slot::Menu, _)))) {
             let open = match &menu.what {
                 What::Menu(Menu::App(id)) => Some(id.as_str()),
@@ -1948,6 +1954,9 @@ impl App {
     }
     /// Ask a window to close.
     pub fn close_window(&mut self, h: isize) {
+        if self.peeked == Some(h) {
+            self.end_peek();
+        }
         wins::close(h);
         self.after(Tick::Windows, 200);
         if matches!(self.panel(), Some(What::Windows(_))) {

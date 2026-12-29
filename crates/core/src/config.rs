@@ -1162,7 +1162,7 @@ impl Default for Bar {
             jumps: true,
             badges: true,
             previews: Previews::Always,
-            peek: false,
+            peek: true,
             meters: Meters::Full,
             disk: DiskShows::Free,
             drive: String::new(),

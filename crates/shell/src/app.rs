@@ -183,8 +183,8 @@ pub struct App {
     pub last: (i32, i32),
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
-    /// Desktop Aero Peek is currently shown from hovering the wallpaper island.
-    pub peeking: bool,
+    /// Desktop or taskbar-preview Aero Peek currently active.
+    pub peeking: crate::fork::Peek,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
     pub grab: crate::input::Grab,
@@ -302,7 +302,7 @@ impl App {
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
-            peeking: false,
+            peeking: crate::fork::Peek::None,
             key_used: false,
             turned: 0,
             grab: crate::input::Grab::None,
@@ -1444,6 +1444,7 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.validate_peek();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1698,6 +1699,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.stop_peek();
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -1761,6 +1763,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.stop_peek();
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;

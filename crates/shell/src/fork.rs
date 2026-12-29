@@ -11,11 +11,74 @@ use smooth_core::config::Island;
 use smooth_core::media_match::{media_app, media_tray, media_window, MediaApp, MediaTray, MediaWin};
 use smooth_platform::{desktop_peek, tray, util, wins};
 
+/// Which Aero Peek mode is currently active in DWM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Peek {
+    #[default]
+    None,
+    Desktop,
+    Window(isize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoverTarget {
+    None,
+    Wallpaper,
+    Window(isize),
+    /// Hovering a window card's close button (`Some(hwnd)`) or the thin gap/padding inside
+    /// `What::Windows` (`None`) preserves an active window peek without flicker.
+    KeepWindow(Option<isize>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeekPlan {
+    Keep { cancel_timer: bool },
+    Stop,
+    Delay(u64),
+    SwitchWindow(isize),
+}
+
+fn decide_peek_hover(current: Peek, was: HoverTarget, now: HoverTarget, busy: bool, wallpaper_open: bool, calling: bool) -> PeekPlan {
+    if busy {
+        return PeekPlan::Stop;
+    }
+    match now {
+        HoverTarget::Wallpaper => {
+            if wallpaper_open {
+                PeekPlan::Stop
+            } else if current == Peek::Desktop || was == HoverTarget::Wallpaper {
+                PeekPlan::Keep { cancel_timer: false }
+            } else {
+                PeekPlan::Delay(if calling { 650 } else { 350 })
+            }
+        }
+        HoverTarget::Window(h) => match current {
+            Peek::Window(cur) if cur == h => PeekPlan::Keep { cancel_timer: true },
+            Peek::Window(_) => PeekPlan::SwitchWindow(h),
+            _ if was == HoverTarget::Window(h) => PeekPlan::Keep { cancel_timer: false },
+            _ => PeekPlan::Delay(350),
+        },
+        HoverTarget::KeepWindow(only) => match (current, only) {
+            (Peek::Window(cur), Some(h)) if cur == h => PeekPlan::Keep { cancel_timer: true },
+            (Peek::Window(_), None) => PeekPlan::Keep { cancel_timer: true },
+            _ => PeekPlan::Stop,
+        },
+        HoverTarget::None => PeekPlan::Stop,
+    }
+}
+
 impl App {
     /// Toggle desktop via `EnumWindows` (keeping Smooth's bar visible) or close an open wallpaper panel.
     pub fn toggle_desktop(&mut self, monitor: isize) {
         self.cancel(Tick::Peek);
-        let was_peeking = std::mem::take(&mut self.peeking);
+        let was_peeking = match std::mem::take(&mut self.peeking) {
+            Peek::Desktop => true,
+            Peek::Window(_) => {
+                desktop_peek::stop_window_peek();
+                false
+            }
+            Peek::None => false,
+        };
         if self.is_open(&What::Widget(Island::Wallpaper), monitor) && !self.soft {
             if was_peeking {
                 desktop_peek::peek_desktop(false, None);
@@ -30,19 +93,64 @@ impl App {
         }
     }
 
-    /// Manage hover peek timer when the pointer enters or leaves the wallpaper island.
-    pub fn on_wallpaper_hover(&mut self, was: Option<(isize, Slot, Option<Place>)>, hit: Option<(isize, Slot, Option<Place>)>) {
-        let on_wall = |h: Option<(isize, Slot, Option<Place>)>| matches!(h, Some((_, Slot::Bar(Island::Wallpaper), Some(_))));
-        if !on_wall(hit) {
-            self.stop_peek();
-        } else if !on_wall(was) && matches!(self.grab, Grab::None) && self.shown.menu.is_none() && self.panel() != Some(&What::Widget(Island::Wallpaper)) {
-            let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
-            self.later(Tick::Peek, if calling { 650 } else { 350 });
+    fn peek_target(&self, hit: Option<(isize, Slot, Option<Place>)>) -> HoverTarget {
+        let Some((win, slot, place)) = hit else {
+            return HoverTarget::None;
+        };
+        if matches!(slot, Slot::Bar(Island::Wallpaper)) && place.is_some() {
+            return HoverTarget::Wallpaper;
+        }
+        if slot == Slot::Pop && matches!(self.panel(), Some(What::Windows(_))) {
+            let Some(p) = place else {
+                return HoverTarget::KeepWindow(None);
+            };
+            let Some(n) = self.index(win) else {
+                return HoverTarget::None;
+            };
+            let Some((s, _)) = self.screens[n].spot(slot, p) else {
+                return HoverTarget::KeepWindow(None);
+            };
+            return match s.act {
+                Act::Window(h) => HoverTarget::Window(h),
+                Act::CloseWindow(h) => HoverTarget::KeepWindow(Some(h)),
+                _ => HoverTarget::None,
+            };
+        }
+        HoverTarget::None
+    }
+
+    /// Manage hover peek timer/transitions for both the wallpaper island and taskbar window previews.
+    pub fn on_peek_hover(&mut self, was: Option<(isize, Slot, Option<Place>)>, hit: Option<(isize, Slot, Option<Place>)>) {
+        let was_target = self.peek_target(was);
+        let now_target = self.peek_target(hit);
+        let busy = !matches!(self.grab, Grab::None) || self.shown.menu.is_some();
+        let wallpaper_open = self.panel() == Some(&What::Widget(Island::Wallpaper));
+        let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
+        match decide_peek_hover(self.peeking, was_target, now_target, busy, wallpaper_open, calling) {
+            PeekPlan::Keep { cancel_timer } => {
+                if cancel_timer {
+                    self.cancel(Tick::Peek);
+                }
+            }
+            PeekPlan::Stop => self.stop_peek(),
+            PeekPlan::Delay(ms) => {
+                self.stop_peek();
+                self.later(Tick::Peek, ms);
+            }
+            PeekPlan::SwitchWindow(h) => {
+                self.cancel(Tick::Peek);
+                let show = hit.and_then(|(win, _, _)| self.index(win)).map(|n| self.screens[n].show);
+                if desktop_peek::peek_window(h, show) {
+                    self.peeking = Peek::Window(h);
+                } else {
+                    self.stop_peek();
+                }
+            }
         }
     }
 
     /// Start long-press timer when pressing the wallpaper island, or end peek on non-left click.
-    pub fn on_wallpaper_press(&mut self, slot: Slot, button: Button) {
+    pub fn on_peek_press(&mut self, slot: Slot, button: Button) {
         if slot == Slot::Bar(Island::Wallpaper) {
             self.cancel(Tick::Peek);
             if button == Button::Left {
@@ -50,21 +158,59 @@ impl App {
             } else {
                 self.stop_peek();
             }
+        } else if slot == Slot::Pop && matches!(self.panel(), Some(What::Windows(_))) {
+            self.cancel(Tick::Peek);
+            if button != Button::Left {
+                self.stop_peek();
+            }
         }
     }
 
     pub fn start_peek(&mut self) {
-        let Some((win, Slot::Bar(Island::Wallpaper), Some(_))) = self.hover else { return };
-        if matches!(self.grab, Grab::None) && self.shown.menu.is_none() && self.panel() != Some(&What::Widget(Island::Wallpaper)) && !self.peeking {
-            let show = self.index(win).map(|n| self.screens[n].show);
-            self.peeking = desktop_peek::peek_desktop(true, show);
+        if !matches!(self.grab, Grab::None) || self.shown.menu.is_some() {
+            return;
+        }
+        let show = self.hover.and_then(|(win, _, _)| self.index(win)).map(|n| self.screens[n].show);
+        match self.peek_target(self.hover) {
+            HoverTarget::Wallpaper if self.panel() != Some(&What::Widget(Island::Wallpaper)) && self.peeking != Peek::Desktop => {
+                self.stop_peek();
+                if desktop_peek::peek_desktop(true, show) {
+                    self.peeking = Peek::Desktop;
+                }
+            }
+            HoverTarget::Window(h) if self.peeking != Peek::Window(h) => {
+                if matches!(self.peeking, Peek::Desktop) {
+                    self.stop_peek();
+                }
+                if desktop_peek::peek_window(h, show) {
+                    self.peeking = Peek::Window(h);
+                } else {
+                    self.stop_peek();
+                }
+            }
+            _ => {}
         }
     }
 
     pub fn stop_peek(&mut self) {
         self.cancel(Tick::Peek);
-        if std::mem::take(&mut self.peeking) {
-            desktop_peek::peek_desktop(false, None);
+        match std::mem::take(&mut self.peeking) {
+            Peek::None => {}
+            Peek::Desktop => {
+                desktop_peek::peek_desktop(false, None);
+            }
+            Peek::Window(_) => {
+                desktop_peek::stop_window_peek();
+            }
+        }
+    }
+
+    /// End an active window peek if its target window disappeared while hovered.
+    pub fn validate_peek(&mut self) {
+        if let Peek::Window(h) = self.peeking {
+            if !wins::exists(h) || !self.st.owner.contains_key(&h) {
+                self.stop_peek();
+            }
         }
     }
 
@@ -152,5 +298,36 @@ impl App {
                 tray::click(&icon, tray::Click::Double, x, y, place);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_peek_delays_on_entry_and_switches_immediately_between_cards() {
+        assert_eq!(decide_peek_hover(Peek::None, HoverTarget::None, HoverTarget::Window(10), false, false, false), PeekPlan::Delay(350));
+        assert_eq!(decide_peek_hover(Peek::None, HoverTarget::Window(10), HoverTarget::Window(10), false, false, false), PeekPlan::Keep { cancel_timer: false });
+        assert_eq!(decide_peek_hover(Peek::Window(10), HoverTarget::Window(10), HoverTarget::Window(10), false, false, false), PeekPlan::Keep { cancel_timer: true });
+        assert_eq!(decide_peek_hover(Peek::Window(10), HoverTarget::Window(10), HoverTarget::Window(20), false, false, false), PeekPlan::SwitchWindow(20));
+    }
+
+    #[test]
+    fn window_peek_survives_gap_and_same_close_button_without_flicker() {
+        assert_eq!(decide_peek_hover(Peek::Window(10), HoverTarget::Window(10), HoverTarget::KeepWindow(None), false, false, false), PeekPlan::Keep { cancel_timer: true });
+        assert_eq!(decide_peek_hover(Peek::Window(10), HoverTarget::KeepWindow(None), HoverTarget::Window(20), false, false, false), PeekPlan::SwitchWindow(20));
+        assert_eq!(decide_peek_hover(Peek::Window(10), HoverTarget::Window(10), HoverTarget::KeepWindow(Some(10)), false, false, false), PeekPlan::Keep { cancel_timer: true });
+        assert_eq!(decide_peek_hover(Peek::Window(10), HoverTarget::KeepWindow(None), HoverTarget::KeepWindow(Some(20)), false, false, false), PeekPlan::Stop);
+        assert_eq!(decide_peek_hover(Peek::None, HoverTarget::Window(10), HoverTarget::KeepWindow(None), false, false, false), PeekPlan::Stop);
+    }
+
+    #[test]
+    fn peek_stops_on_leave_busy_or_wallpaper_open() {
+        assert_eq!(decide_peek_hover(Peek::Window(10), HoverTarget::Window(10), HoverTarget::None, false, false, false), PeekPlan::Stop);
+        assert_eq!(decide_peek_hover(Peek::Window(10), HoverTarget::Window(10), HoverTarget::Window(10), true, false, false), PeekPlan::Stop);
+        assert_eq!(decide_peek_hover(Peek::Desktop, HoverTarget::Wallpaper, HoverTarget::Wallpaper, false, true, false), PeekPlan::Stop);
+        assert_eq!(decide_peek_hover(Peek::None, HoverTarget::None, HoverTarget::Wallpaper, false, false, false), PeekPlan::Delay(350));
+        assert_eq!(decide_peek_hover(Peek::None, HoverTarget::None, HoverTarget::Wallpaper, false, false, true), PeekPlan::Delay(650));
     }
 }

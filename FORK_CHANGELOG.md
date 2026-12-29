@@ -1,5 +1,9 @@
 # Fork Changelog
 
+## 0.6.0-fork.2
+
+- Adiciona Aero Peek (live preview em tela cheia) ao passar o mouse sobre os cards de pré-visualização de janelas abertos a partir dos ícones da barra de tarefas, mantendo a barra do Smooth e o popup de previews visíveis por cima e trocando instantaneamente entre janelas irmãs sem piscar.
+
 ## 0.6.0-fork.1
 
 - Corrige o clique no card de mídia para restaurar e abrir players minimizados na bandeja do sistema (tray), como Spotify (Desktop ou Microsoft Store), Tidal, Deezer e players portáteis, identificando o app instalado pelo nome do executável/AUMID ou pelo ícone ativo na bandeja.

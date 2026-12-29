@@ -236,7 +236,7 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
-        self.on_wallpaper_hover(was, hit);
+        self.on_peek_hover(was, hit);
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
@@ -392,7 +392,7 @@ impl App {
                 Grab::Text(*f, slot)
             }
             _ => {
-                self.on_wallpaper_press(slot, button);
+                self.on_peek_press(slot, button);
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     self.squeeze(n, slot, true);
                 }
@@ -496,6 +496,7 @@ impl App {
     /// The button was released where we could not see it.
     pub fn let_go(&mut self) {
         self.cancel(Tick::WallpaperHold);
+        self.stop_peek();
         match std::mem::replace(&mut self.grab, Grab::None) {
             Grab::None => {}
             Grab::Press { win, slot, place, .. } => {
